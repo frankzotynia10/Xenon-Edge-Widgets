@@ -126,8 +126,11 @@ function registerPageKeys() {
 }
 
 // ---------- start at login ----------
-const loginArgs = () => ({ path: process.execPath, args: [app.getAppPath()] });
-const startsAtLogin = () => app.getLoginItemSettings(loginArgs()).openAtLogin;
+// Named, so Windows' startup list shows "Edge Dashboard" rather than Electron's default "electron.app.Electron".
+const LOGIN_NAME = 'Edge Dashboard';
+const loginArgs = () => ({ path: process.execPath, args: [app.getAppPath()], name: LOGIN_NAME });
+// On Windows openAtLogin reads false even right after it's set; executableWillLaunchAtLogin is the real answer.
+const startsAtLogin = () => app.getLoginItemSettings(loginArgs()).executableWillLaunchAtLogin;
 function setStartAtLogin(on) { app.setLoginItemSettings({ openAtLogin: on, ...loginArgs() }); log(`Start at login ${on ? 'on' : 'off'}`); }
 
 // ---------- tray ----------
@@ -155,6 +158,7 @@ function updateTray() {
 
 app.whenReady().then(async () => {
   log(`Edge dashboard starting${DEV ? ' (dev mode)' : ''}`);
+  log(`Start at login: ${startsAtLogin() ? 'on' : 'off'}`);
   try { ({ url } = await server.start({ log })); }
   catch (e) { log('Could not start the local server (is another copy running?):', e); app.quit(); return; }
 
