@@ -49,7 +49,7 @@ The dashboard has a tray icon (a little blue Edge) in the notification area. Its
 - **Settings…**
 - **Reload widgets**
 - **Mouse lock** (on/off)
-- **Start at login:** a Windows login item for this app.
+- **Start at login:** a Task Scheduler task ("Edge Dashboard", made by `login-task.ps1`) that starts it as soon as you sign in. The Windows Startup list runs its apps one at a time, so it used to wait about 2 minutes behind OneDrive and Docker Desktop.
 - **Open log**
 - **Quit**
 

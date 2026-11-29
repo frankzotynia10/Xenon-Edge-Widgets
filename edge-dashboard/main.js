@@ -6,7 +6,7 @@
 const { app, BrowserWindow, Menu, Tray, globalShortcut, screen, shell, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const server = require('./server');
 
 const DEV = process.argv.includes('--dev');
@@ -126,12 +126,41 @@ function registerPageKeys() {
 }
 
 // ---------- start at login ----------
-// Named, so Windows' startup list shows "Edge Dashboard" rather than Electron's default "electron.app.Electron".
-const LOGIN_NAME = 'Edge Dashboard';
-const loginArgs = () => ({ path: process.execPath, args: [app.getAppPath()], name: LOGIN_NAME });
-// On Windows openAtLogin reads false even right after it's set; executableWillLaunchAtLogin is the real answer.
-const startsAtLogin = () => app.getLoginItemSettings(loginArgs()).executableWillLaunchAtLogin;
-function setStartAtLogin(on) { app.setLoginItemSettings({ openAtLogin: on, ...loginArgs() }); log(`Start at login ${on ? 'on' : 'off'}`); }
+// A Task Scheduler task ("Edge Dashboard", see login-task.ps1) that runs when you sign in. It used to be a
+// Startup-list entry, but Windows starts those one at a time and the dashboard waited ~2 minutes behind
+// OneDrive and Docker Desktop, so the Edge showed only the wallpaper.
+const LOGIN_TASK = 'Edge Dashboard';
+// The old Startup-list entries (named and Electron's default name).
+const oldLoginItems = () => ['Edge Dashboard', 'electron.app.Electron'].map(name => ({ path: process.execPath, args: [app.getAppPath()], name }));
+let loginOn = false;   // what the tray shows; read from Task Scheduler at start and after each change
+function readLoginTask() {
+  return new Promise(done => execFile('schtasks.exe', ['/Query', '/TN', LOGIN_TASK], { windowsHide: true },
+    err => { loginOn = !err; done(loginOn); }));
+}
+const startsAtLogin = () => loginOn;
+function loginTask(on) {
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'login-task.ps1'),
+    ...(on ? ['-On', '-Exe', process.execPath, '-AppDir', app.getAppPath()] : ['-Off'])];
+  return new Promise(done => execFile('powershell.exe', args, { windowsHide: true }, (err, out, errOut) => {
+    if (err) log(`Start at login: couldn't ${on ? 'add' : 'remove'} the task:`, (errOut || err.message).trim());
+    done(!err);
+  }));
+}
+async function setStartAtLogin(on) {
+  if (await loginTask(on)) log(`Start at login ${on ? 'on' : 'off'}`);
+  // Drop the old Startup-list entries (Electron's setLoginItemSettings doesn't remove them reliably).
+  await Promise.all(oldLoginItems().map(({ name }) => new Promise(done => execFile('reg.exe',
+    ['delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', name, '/f'], { windowsHide: true }, () => done()))));
+  await readLoginTask(); updateTray();
+}
+// Move an old Startup-list entry over to the task.
+async function migrateLogin() {
+  if (await readLoginTask()) return;
+  // Read the registry directly: Electron's getLoginItemSettings doesn't reliably see these entries.
+  const found = await Promise.all(oldLoginItems().map(({ name }) => new Promise(done => execFile('reg.exe',
+    ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', name], { windowsHide: true }, err => done(!err)))));
+  if (found.some(Boolean)) await setStartAtLogin(true);
+}
 
 // ---------- tray ----------
 let tray = null;
@@ -149,7 +178,7 @@ function updateTray() {
     { type: 'separator' },
     { label: 'Mouse lock', type: 'checkbox', checked: p.mouseLock, enabled: !DEV,
       click: m => { setPref('mouseLock', m.checked); if (m.checked) startMouseLock(); else stopMouseLock(); updateTray(); } },
-    { label: 'Start at login', type: 'checkbox', checked: startsAtLogin(), click: m => { setStartAtLogin(m.checked); updateTray(); } },
+    { label: 'Start at login', type: 'checkbox', checked: startsAtLogin(), click: m => setStartAtLogin(m.checked) },
     { label: 'Open log', click: () => shell.openPath(LOG) },
     { type: 'separator' },
     { label: 'Quit', click: () => { log('Quit (tray)'); app.quit(); } },
@@ -158,7 +187,7 @@ function updateTray() {
 
 app.whenReady().then(async () => {
   log(`Edge dashboard starting${DEV ? ' (dev mode)' : ''}`);
-  log(`Start at login: ${startsAtLogin() ? 'on' : 'off'}`);
+  migrateLogin().then(() => log(`Start at login: ${startsAtLogin() ? 'on' : 'off'}`));
   try { ({ url } = await server.start({ log })); }
   catch (e) { log('Could not start the local server (is another copy running?):', e); app.quit(); return; }
 
